@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services import quote_support as qs
 from app.store import store
 
 
@@ -22,6 +23,86 @@ class SampleStoreService(BaseModuleService):
     ACTION_RULES = {"标记解析": "已解析", "标记过期": "已过期"}
     NEGATIVE_ACTIONS = []
 
+    QUALIFY_ACTIONS = {"复核资格", "资格复核", "核对资格"}
+
+    # ---- 列表/详情附带资格与基线消耗关联 ----
+
+    def list_entries(self, **kwargs: Any) -> tuple[list[dict[str, Any]], int]:
+        items, total = super().list_entries(**kwargs)
+        for sample in items:
+            self._attach(sample)
+        return items, total
+
+    def get_entry(self, entry_id: int) -> dict[str, Any] | None:
+        sample = super().get_entry(entry_id)
+        if sample is not None:
+            self._attach(sample)
+        return sample
+
+    def _attach(self, sample: dict[str, Any]) -> None:
+        evaluation = qs.evaluate_sample(sample, qs.scope_of({}))
+        sample["identity"] = qs.identity_of(sample)
+        sample["qualification_code"] = evaluation["code"]
+        sample["qualified"] = evaluation["eligible"]
+        sample["is_true_zero"] = evaluation["is_true_zero"]
+        sample["资格结论"] = evaluation["reason"]
+        consumed = sample.get("consumed_by") or []
+        sample["baseline_links"] = consumed
+        if consumed:
+            sample["基线消耗关联"] = "；".join(
+                f"基线#{link.get('baseline_id')} {link.get('basis_no')} 第{link.get('round')}轮"
+                for link in consumed
+            )
+        else:
+            sample["基线消耗关联"] = ""
+
+    def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+        sample, missing = super().create_entry(values)
+        if sample is None:
+            return None, missing
+        # 结构化录入即给出可复核资格；显式给了解析状态时与通用状态保持一致。
+        if str(sample.get("解析状态", "")).strip() in ("解析成功", "成功", "parsed"):
+            sample["status"] = "已解析"
+            sample["pending"] = False
+        self._attach(sample)
+        baseline_id = values.get("baseline_id") or values.get("基线ID")
+        if baseline_id not in (None, ""):
+            try:
+                baseline = store.find("price_baseline", int(baseline_id))
+            except (TypeError, ValueError):
+                baseline = None
+            if baseline is not None:
+                scoped = qs.evaluate_sample(sample, qs.scope_of(baseline))
+                sample["baseline_qualification"] = scoped
+        return sample, []
+
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        payload: Any | None = None,
+    ) -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
+        entry = store.find(self.MODULE, entry_id)
+        if entry is None:
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档", {"ok": False}
+
+        if action in self.QUALIFY_ACTIONS:
+            self._attach(entry)
+            return entry, f"样本 {qs.identity_of(entry)} 资格复核：{entry['资格结论']}", {
+                "ok": True, "qualification_code": entry.get("qualification_code"),
+                "qualified": entry.get("qualified"),
+            }
+
+        if action == "标记解析":
+            result = self.mark_parsed(entry_id)
+            self._attach(entry)
+            return entry, result["message"], {"ok": result["ok"]}
+
+        moved, message = super().run_action(entry_id, action, payload)
+        if moved is not None:
+            self._attach(moved)
+        return moved, message, {}
+
     # ---- 业务扩展：样本留存与指纹去重 ----
 
     def mark_parsed(self, entry_id: int) -> dict[str, Any]:
@@ -33,6 +114,8 @@ class SampleStoreService(BaseModuleService):
             return {"ok": False, "message": "仅已保存样本可标记解析"}
         entry["status"] = "已解析"
         entry["pending"] = False
+        if qs.is_blank(entry.get("解析状态")):
+            entry["解析状态"] = "解析成功"
         site = entry.get("站点名称", "")
         row = next((m for m in store.rows("collect_metrics") if m.get("站点名称") == site), None)
         if row is not None:

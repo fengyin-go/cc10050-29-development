@@ -71,6 +71,39 @@ npm run dev
 | 人工复核队列 | `match_review` | 复核记录 | 记录编号、匹配记录、复核结论 |
 | 采集量指标 | `collect_metrics` | 指标记录 | 统计时间、站点名称、抓取量 |
 
+## 零价 / 无报价核对与比价领用链路
+
+价格基线库在签发前必须先按 **同商品标识 + 同归一规格 + 同站点范围** 核对页面样本库中的候选报价：
+
+- **真零价**：样本原始报价条目存在、解析成功且数值确实为 `0`（样本资格码 `true_zero`），原始条目原样保留；基线可签发为价格 `0`。
+- **不能当 0 的情形**：报价字段空白（`blank_price`）、报价/页面解析失败（`parse_failed`/`unparseable_price`）、范围内没有样本（`empty`）、有样本但均不合格（`unavailable`）。这些情况基线只能保持「待重算」，不能签发。
+- **范围隔离**：其他规格/站点的报价（例如同商品的 0 元赠品，资格码 `scope_mismatch`）只列为范围排除项，绝不参与当前基线。
+- **价格依据单**：每轮重算生成 `YJ-<基线id>-R<轮次>` 依据单，列出采用/排除的样本身份（如 `Z19`）、原始报价与原因；空态轮次也保留在 `rounds` 中，可解释“当时为什么无数”。
+- **样本反查**：被采用样本写入 `consumed_by` 与「基线消耗关联」；补录接口会立即返回可复核的样本资格。
+- **比价领用**：比价计算器只能领用 `status=已生效` 且带已确认依据单的基线；计算前还会从页面样本库复核依据样本仍存在且资格有效，并在结果解释中指出本轮基线依据的样本身份。未确认基线启动计算会被拦截为「计算失败」。
+
+页面入口：
+
+- 价格基线库：每行「核对候选报价 / 重算基线 / 生效基线」，行下工作台展示候选、依据单、轮次与补录表单；右上角「载入Z19走查场景」可一键装入题面场景。
+- 比价计算器：每行「领用基线 / 开始计算」与依据复核面板。
+- 页面样本库：底部「样本资格与基线消耗关联」表。
+
+接口（除通用 `/api/<module>` 与 `/api/<module>/<id>/actions` 外）：
+
+```text
+GET  /api/price_baseline/{id}/review      # 候选报价核对 + 依据单 + 轮次
+POST /api/price_baseline/{id}/recompute   # 执行一轮重算
+POST /api/price_baseline/{id}/issue       # 核对并签发
+POST /api/price_baseline/{id}/backfill    # 补录样本并返回资格
+GET  /api/price_baseline/{id}/basis
+GET  /api/price_compare/{id}/baseline-check
+POST /api/price_compare/{id}/claim
+POST /api/price_compare/{id}/run
+POST /api/dev/seed-scenario               # 幂等装入 Z19 走查场景
+```
+
+需要启动即预置题面场景（`SP-Z1900` 真零价、`SP-NOQ-02` 无合格报价，含 `Z19/PF-20/GIFT-07/BL-31/PF-32/UP-33`）时，用 `PRICE_SEED_SCENARIO=1 ./run.sh` 启动后端；默认仍只保留三份标准示例数据。
+
 ## 约定
 
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。

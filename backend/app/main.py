@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -13,6 +15,13 @@ from app.routers import ROUTERS
 from app.store import store
 
 app = FastAPI(title="商品价格监控采集平台", version="1.0.0")
+
+# 题面演示场景（Z19 真零价 / 无合格报价）默认不污染标准示例数据；
+# 需要预置走查数据时设置 PRICE_SEED_SCENARIO=1。
+if os.environ.get("PRICE_SEED_SCENARIO", "").strip() in ("1", "true", "yes"):
+    from app.bootstrap import bootstrap
+
+    bootstrap()
 
 app.add_middleware(
     CORSMiddleware,

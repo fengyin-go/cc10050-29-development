@@ -88,11 +88,23 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     entry, missing = service.create_entry(payload.values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
-    return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
+    message = f"{service.ENTITY}已登记"
+    # 样本补录后把即时资格结论带回给调用方，供“返回重算入口复核”。
+    if isinstance(entry, dict) and entry.get("资格结论"):
+        message = f"{message}。样本资格：{entry['资格结论']}"
+    return ActionResult(ok=True, message=message, entry=entry)
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok=entry is not None, message=message, entry=entry)
+    outcome = service.run_action(entry_id, payload.action.strip(), payload)
+    # 兼容基础服务的二元组与领域服务的三元组（附带额外响应字段）。
+    extra: dict[str, Any] = {}
+    if isinstance(outcome, tuple) and len(outcome) == 3:
+        entry, message, extra = outcome
+        extra = dict(extra or {})
+    else:
+        entry, message = outcome  # type: ignore[misc]
+    ok = extra.pop("ok", entry is not None)
+    return ActionResult(ok=bool(ok), message=message, entry=entry, **extra)

@@ -44,14 +44,29 @@ class BaseModuleService:
         return store.find(self.MODULE, entry_id)
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
-        missing = [
-            field for field in self.REQUIRED_FIELDS
-            if not str(values.get(field) or "").strip()
-        ]
+        def _blank(field: str) -> bool:
+            # 注意：数值 0（真实零价）是合法值，不能用 `or ""` 吞成空白。
+            if field not in values:
+                return True
+            value = values.get(field)
+            if value is None:
+                return True
+            if isinstance(value, str) and not value.strip():
+                return True
+            return False
+
+        missing = [field for field in self.REQUIRED_FIELDS if _blank(field)]
         if missing:
             return None, missing
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
+        # 先保留业务扩展字段（商品/规格/报价/解析状态等结构化键），
+        # 再用标准字段与保留状态兜底，禁止外部直接写 id/status。
+        reserved = {"id", "status", "pending", "abnormal"}
+        for key, value in values.items():
+            if key in reserved or key in self.LIST_FIELDS:
+                continue
+            entry[key] = value
         entry.update({field: values.get(field) for field in self.LIST_FIELDS})
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
@@ -59,7 +74,12 @@ class BaseModuleService:
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        payload: Any | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
             return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
